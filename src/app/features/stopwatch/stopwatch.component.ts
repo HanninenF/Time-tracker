@@ -52,6 +52,7 @@ export class StopwatchComponent implements OnDestroy {
         startTime: this.toTimeString(startDate),
         stopTime: null,
         totalMinutes: null,
+        lunchMinutes: 0,
         isManualEntry: false,
       },
       (createdSession) => {
@@ -92,10 +93,12 @@ export class StopwatchComponent implements OnDestroy {
     const stopDate = new Date();
     const totalMinutes = Math.floor((Date.now() - start) / 60000);
 
-    const completedSession: WorkSession = {
-      ...session,
+    const completedSession: Partial<WorkSession> = {
+      date: session.date,
+      startTime: session.startTime,
       stopTime: this.toTimeString(stopDate),
       totalMinutes,
+      isManualEntry: session.isManualEntry,
     };
 
     this.timeTrackingService.updateWorkSession(session.id, completedSession, () => {

@@ -76,4 +76,25 @@ describe('TimeTrackingService archive methods', () => {
 
     expect(service.archivedMonths()).toEqual([]);
   });
+
+  it('updates lunch minutes for a session through PATCH', () => {
+    const onComplete = jasmine.createSpy('onComplete');
+
+    service.updateSessionLunch('session-1', 45, onComplete);
+
+    const patchRequest = httpMock.expectOne('/api/sessions/session-1/lunch');
+    expect(patchRequest.request.method).toBe('PATCH');
+    expect(patchRequest.request.body).toEqual({ lunchMinutes: 45 });
+    patchRequest.flush({
+      id: 'session-1',
+      date: '2026-12-29',
+      startTime: '08:00:00',
+      stopTime: '16:00:00',
+      totalMinutes: 435,
+      lunchMinutes: 45,
+      isManualEntry: false,
+    });
+
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
 });
