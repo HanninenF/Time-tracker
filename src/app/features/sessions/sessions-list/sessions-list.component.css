@@ -245,6 +245,33 @@
   width: 5rem;
 }
 
+.inline-lunch-field {
+  width: 8rem;
+}
+
+.worked-cell-content {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.lunch-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mat-sys-primary) 14%, transparent);
+  color: var(--mat-sys-primary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.lunch-button-active {
+  color: var(--mat-sys-primary);
+}
+
 .inline-duration-fields {
   display: flex;
   gap: 0.5rem;

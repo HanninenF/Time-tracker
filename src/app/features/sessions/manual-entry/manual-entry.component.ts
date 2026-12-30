@@ -32,6 +32,7 @@ export class ManualEntryComponent {
       startTime: null,
       stopTime: null,
       totalMinutes: this.entryHours() * 60 + this.entryMinutes(),
+      lunchMinutes: 0,
       isManualEntry: true,
     });
 

@@ -18,14 +18,25 @@ const database = new Database(DATABASE_FILE_PATH);
 
 database.exec(`
   CREATE TABLE IF NOT EXISTS work_sessions (
-    id          TEXT    PRIMARY KEY,
-    date        TEXT    NOT NULL,
-    start_time  TEXT,
-    stop_time   TEXT,
-    total_minutes INTEGER NOT NULL DEFAULT 0,
+    id              TEXT    PRIMARY KEY,
+    date            TEXT    NOT NULL,
+    start_time      TEXT,
+    stop_time       TEXT,
+    total_minutes   INTEGER NOT NULL DEFAULT 0,
+    lunch_minutes   INTEGER NOT NULL DEFAULT 0,
     is_manual_entry INTEGER NOT NULL DEFAULT 0
   )
 `);
+
+function ensureWorkSessionsLunchColumn() {
+  const columns = database.prepare('PRAGMA table_info(work_sessions)').all();
+  const hasLunchColumn = columns.some((column) => column.name === 'lunch_minutes');
+  if (!hasLunchColumn) {
+    database.exec('ALTER TABLE work_sessions ADD COLUMN lunch_minutes INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
+ensureWorkSessionsLunchColumn();
 
 database.exec(`
   CREATE TABLE IF NOT EXISTS work_day_summaries (
@@ -76,7 +87,7 @@ app.use(express.static(STATIC_FILES_PATH));
 
 const ALLOWED_SORT_COLUMNS = {
   date: 'date',
-  workedTime: 'total_minutes',
+  workedTime: 'MAX(0, total_minutes - lunch_minutes)',
 };
 
 const DEFAULT_UI_STATE = {
@@ -124,7 +135,7 @@ function isDateArchived(date) {
     .prepare(
       `SELECT 1
        FROM archived_months
-       WHERE ? BETWEEN month_start_date AND month_end_date`
+       WHERE ? BETWEEN month_start_date AND month_end_date`,
     )
     .get(date);
 
@@ -132,9 +143,7 @@ function isDateArchived(date) {
 }
 
 function getArchivedMonthRows() {
-  return database
-    .prepare('SELECT * FROM archived_months ORDER BY month_start_date DESC')
-    .all();
+  return database.prepare('SELECT * FROM archived_months ORDER BY month_start_date DESC').all();
 }
 
 function mapRowToArchivedMonth(row) {
@@ -156,13 +165,27 @@ function compareWeeklyAnchorCandidates(candidateRow, currentRow) {
   return candidateRow.rowid - currentRow.rowid;
 }
 
+function isValidLunchMinutes(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function getNetWorkedMinutes(row) {
+  const isCompletedOrManual = row.stop_time !== null || row.is_manual_entry === 1;
+  if (!isCompletedOrManual) {
+    return null;
+  }
+
+  return Math.max(0, (row.total_minutes ?? 0) - (row.lunch_minutes ?? 0));
+}
+
 function mapRowToWorkSession(row) {
   return {
     id: row.id,
     date: row.date,
     startTime: row.start_time ?? null,
     stopTime: row.stop_time ?? null,
-    totalMinutes: (row.stop_time !== null || row.is_manual_entry === 1) ? row.total_minutes : null,
+    totalMinutes: getNetWorkedMinutes(row),
+    lunchMinutes: row.lunch_minutes ?? 0,
     isManualEntry: row.is_manual_entry === 1,
   };
 }
@@ -193,7 +216,9 @@ function mapRowToWeeklySummary(row) {
 }
 
 function readUiState() {
-  const row = database.prepare('SELECT setting_value FROM app_settings WHERE setting_key = ?').get('ui-state');
+  const row = database
+    .prepare('SELECT setting_value FROM app_settings WHERE setting_key = ?')
+    .get('ui-state');
   if (!row) {
     return DEFAULT_UI_STATE;
   }
@@ -225,26 +250,28 @@ function readUiState() {
 function saveUiState(nextState) {
   const now = new Date().toISOString();
   database
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO app_settings (setting_key, setting_value, updated_at)
       VALUES (?, ?, ?)
       ON CONFLICT(setting_key) DO UPDATE SET
         setting_value = excluded.setting_value,
         updated_at = excluded.updated_at
-    `)
+    `,
+    )
     .run('ui-state', JSON.stringify(nextState), now);
 }
 
 function rebuildWeeklySummaries() {
   const sessionRows = database
     .prepare(
-      `SELECT rowid, id, date, start_time, total_minutes
+      `SELECT rowid, id, date, start_time, stop_time, total_minutes, lunch_minutes, is_manual_entry
        FROM work_sessions
        WHERE NOT EXISTS (
          SELECT 1
          FROM archived_months
          WHERE work_sessions.date BETWEEN month_start_date AND month_end_date
-       )`
+       )`,
     )
     .all();
 
@@ -257,7 +284,7 @@ function rebuildWeeklySummaries() {
       anchorSessionRow: row,
     };
 
-    currentSummary.totalMinutes += row.total_minutes ?? 0;
+    currentSummary.totalMinutes += getNetWorkedMinutes(row) ?? 0;
 
     if (compareWeeklyAnchorCandidates(row, currentSummary.anchorSessionRow) > 0) {
       currentSummary.anchorSessionRow = row;
@@ -295,7 +322,7 @@ function rebuildWeeklySummaries() {
         summary.anchorSessionRow.date,
         summary.anchorSessionRow.start_time ?? null,
         now,
-        now
+        now,
       );
     }
   });
@@ -346,7 +373,7 @@ function selectVisibleWorkDaySummaries() {
          FROM archived_months
          WHERE work_day_summaries.date BETWEEN month_start_date AND month_end_date
        )
-       ORDER BY date DESC`
+       ORDER BY date DESC`,
     )
     .all();
 
@@ -363,18 +390,26 @@ function archiveMonth(monthKey) {
   }
 
   const now = new Date().toISOString();
-  const existingRow = database.prepare('SELECT id FROM archived_months WHERE month_key = ?').get(monthKey);
+  const existingRow = database
+    .prepare('SELECT id FROM archived_months WHERE month_key = ?')
+    .get(monthKey);
   const monthStartDate = getMonthStartDate(monthKey);
   const monthEndDate = getMonthEndDate(monthKey);
 
   if (existingRow) {
-    database.prepare(`
+    database
+      .prepare(
+        `
       UPDATE archived_months
       SET month_start_date = ?, month_end_date = ?, updated_at = ?
       WHERE month_key = ?
-    `).run(monthStartDate, monthEndDate, now, monthKey);
+    `,
+      )
+      .run(monthStartDate, monthEndDate, now, monthKey);
   } else {
-    database.prepare(`
+    database
+      .prepare(
+        `
       INSERT INTO archived_months (
         id,
         month_key,
@@ -384,7 +419,9 @@ function archiveMonth(monthKey) {
         updated_at
       )
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(randomUUID(), monthKey, monthStartDate, monthEndDate, now, now);
+    `,
+      )
+      .run(randomUUID(), monthKey, monthStartDate, monthEndDate, now, now);
   }
 
   rebuildWeeklySummaries();
@@ -397,7 +434,9 @@ function unarchiveMonth(monthKey) {
     throw new Error('Invalid month key');
   }
 
-  const existingRow = database.prepare('SELECT id FROM archived_months WHERE month_key = ?').get(monthKey);
+  const existingRow = database
+    .prepare('SELECT id FROM archived_months WHERE month_key = ?')
+    .get(monthKey);
   if (!existingRow) {
     return false;
   }
@@ -407,55 +446,193 @@ function unarchiveMonth(monthKey) {
   return true;
 }
 
+function createWorkSession({
+  date,
+  startTime = null,
+  stopTime = null,
+  totalMinutes = 0,
+  lunchMinutes = 0,
+  isManualEntry = false,
+}) {
+  if (isDateArchived(date)) {
+    const error = new Error('Cannot add sessions to an archived month');
+    error.statusCode = 409;
+    throw error;
+  }
+  if (!isValidLunchMinutes(lunchMinutes)) {
+    const error = new Error('Lunch minutes must be a non-negative integer');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const newSessionId = randomUUID();
+  database
+    .prepare(
+      `
+    INSERT INTO work_sessions (id, date, start_time, stop_time, total_minutes, lunch_minutes, is_manual_entry)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `,
+    )
+    .run(
+      newSessionId,
+      date,
+      startTime ?? null,
+      stopTime ?? null,
+      totalMinutes ?? 0,
+      lunchMinutes,
+      isManualEntry ? 1 : 0,
+    );
+
+  rebuildWeeklySummaries();
+  const createdRow = database.prepare('SELECT * FROM work_sessions WHERE id = ?').get(newSessionId);
+  return mapRowToWorkSession(createdRow);
+}
+
+function updateWorkSession(
+  sessionId,
+  { date, startTime, stopTime, totalMinutes, lunchMinutes, isManualEntry },
+) {
+  const existingRow = database.prepare('SELECT * FROM work_sessions WHERE id = ?').get(sessionId);
+  if (!existingRow) {
+    return null;
+  }
+
+  if (isDateArchived(existingRow.date) || isDateArchived(date)) {
+    const error = new Error('Cannot move a session into an archived month');
+    error.statusCode = 409;
+    throw error;
+  }
+
+  if (lunchMinutes !== undefined && !isValidLunchMinutes(lunchMinutes)) {
+    const error = new Error('Lunch minutes must be a non-negative integer');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingLunchMinutes = existingRow.lunch_minutes ?? 0;
+  const nextLunchMinutes = lunchMinutes ?? existingLunchMinutes;
+  const nextStopTime = stopTime ?? null;
+  const nextIsManualEntry = isManualEntry ? 1 : 0;
+  const wasInProgress = existingRow.stop_time === null && existingRow.is_manual_entry !== 1;
+  const isCompletingInProgress = wasInProgress && nextStopTime !== null;
+
+  let nextGrossTotalMinutes;
+  if (isCompletingInProgress) {
+    nextGrossTotalMinutes = Math.max(0, totalMinutes ?? 0);
+  } else if (totalMinutes === null || totalMinutes === undefined) {
+    nextGrossTotalMinutes = existingRow.total_minutes;
+  } else {
+    const currentNetMinutes = getNetWorkedMinutes(existingRow);
+    if (
+      currentNetMinutes !== null &&
+      totalMinutes === currentNetMinutes &&
+      nextLunchMinutes === existingLunchMinutes
+    ) {
+      nextGrossTotalMinutes = existingRow.total_minutes;
+    } else {
+      nextGrossTotalMinutes = Math.max(0, totalMinutes) + nextLunchMinutes;
+    }
+  }
+
+  database
+    .prepare(
+      `
+    UPDATE work_sessions
+    SET date = ?, start_time = ?, stop_time = ?, total_minutes = ?, lunch_minutes = ?, is_manual_entry = ?
+    WHERE id = ?
+  `,
+    )
+    .run(
+      date,
+      startTime ?? null,
+      nextStopTime,
+      nextGrossTotalMinutes,
+      nextLunchMinutes,
+      nextIsManualEntry,
+      sessionId,
+    );
+
+  rebuildWeeklySummaries();
+  const updatedRow = database.prepare('SELECT * FROM work_sessions WHERE id = ?').get(sessionId);
+  return mapRowToWorkSession(updatedRow);
+}
+
+function updateSessionLunch(sessionId, lunchMinutes) {
+  if (!isValidLunchMinutes(lunchMinutes)) {
+    const error = new Error('Lunch minutes must be a non-negative integer');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingRow = database.prepare('SELECT * FROM work_sessions WHERE id = ?').get(sessionId);
+  if (!existingRow) {
+    return null;
+  }
+
+  if (isDateArchived(existingRow.date)) {
+    const error = new Error('Cannot update lunch on a session from an archived month');
+    error.statusCode = 409;
+    throw error;
+  }
+
+  database
+    .prepare('UPDATE work_sessions SET lunch_minutes = ? WHERE id = ?')
+    .run(lunchMinutes, sessionId);
+
+  rebuildWeeklySummaries();
+  const updatedRow = database.prepare('SELECT * FROM work_sessions WHERE id = ?').get(sessionId);
+  return mapRowToWorkSession(updatedRow);
+}
+
 app.get('/api/sessions', (req, res) => {
   res.json(selectVisibleSessions(req.query));
 });
 
 app.post('/api/sessions', (req, res) => {
-  const { date, startTime, stopTime, totalMinutes, isManualEntry } = req.body;
-  if (isDateArchived(date)) {
-    return res.status(409).json({ error: 'Cannot add sessions to an archived month' });
+  try {
+    const createdSession = createWorkSession(req.body ?? {});
+    return res.status(201).json(createdSession);
+  } catch (error) {
+    return res.status(error.statusCode ?? 400).json({ error: error.message });
   }
-  const newSessionId = randomUUID();
-
-  database.prepare(`
-    INSERT INTO work_sessions (id, date, start_time, stop_time, total_minutes, is_manual_entry)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(newSessionId, date, startTime ?? null, stopTime ?? null, totalMinutes ?? 0, isManualEntry ? 1 : 0);
-
-  rebuildWeeklySummaries();
-  const createdRow = database.prepare('SELECT * FROM work_sessions WHERE id = ?').get(newSessionId);
-  res.status(201).json(mapRowToWorkSession(createdRow));
 });
 
 app.put('/api/sessions/:sessionId', (req, res) => {
   const { sessionId } = req.params;
-  const { date, startTime, stopTime, totalMinutes, isManualEntry } = req.body;
 
-  const existingRow = database.prepare('SELECT id FROM work_sessions WHERE id = ?').get(sessionId);
-  if (!existingRow) {
-    return res.status(404).json({ error: 'Session not found' });
+  try {
+    const updatedSession = updateWorkSession(sessionId, req.body ?? {});
+    if (!updatedSession) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    return res.json(updatedSession);
+  } catch (error) {
+    return res.status(error.statusCode ?? 400).json({ error: error.message });
   }
+});
 
-  if (isDateArchived(date)) {
-    return res.status(409).json({ error: 'Cannot move a session into an archived month' });
+app.patch('/api/sessions/:sessionId/lunch', (req, res) => {
+  const { sessionId } = req.params;
+  const { lunchMinutes } = req.body ?? {};
+
+  try {
+    const updatedSession = updateSessionLunch(sessionId, lunchMinutes);
+    if (!updatedSession) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+
+    return res.json(updatedSession);
+  } catch (error) {
+    return res.status(error.statusCode ?? 400).json({ error: error.message });
   }
-
-  database.prepare(`
-    UPDATE work_sessions
-    SET date = ?, start_time = ?, stop_time = ?, total_minutes = ?, is_manual_entry = ?
-    WHERE id = ?
-  `).run(date, startTime ?? null, stopTime ?? null, totalMinutes, isManualEntry ? 1 : 0, sessionId);
-
-  rebuildWeeklySummaries();
-  const updatedRow = database.prepare('SELECT * FROM work_sessions WHERE id = ?').get(sessionId);
-  res.json(mapRowToWorkSession(updatedRow));
 });
 
 app.delete('/api/sessions/:sessionId', (req, res) => {
   const { sessionId } = req.params;
 
-  const existingRow = database.prepare('SELECT id, date FROM work_sessions WHERE id = ?').get(sessionId);
+  const existingRow = database
+    .prepare('SELECT id, date FROM work_sessions WHERE id = ?')
+    .get(sessionId);
   if (!existingRow) {
     return res.status(404).json({ error: 'Session not found' });
   }
@@ -500,20 +677,37 @@ app.put('/api/work-day-summaries/:date', (req, res) => {
     .all(date);
   const workSessionIds = matchingSessionRows.map((row) => row.id);
   const now = new Date().toISOString();
-  const existingRow = database.prepare('SELECT id, created_at FROM work_day_summaries WHERE date = ?').get(date);
+  const existingRow = database
+    .prepare('SELECT id, created_at FROM work_day_summaries WHERE date = ?')
+    .get(date);
 
   if (existingRow) {
-    database.prepare(`
+    database
+      .prepare(
+        `
       UPDATE work_day_summaries
       SET work_session_ids = ?, description_markdown = ?, updated_at = ?
       WHERE date = ?
-    `).run(JSON.stringify(workSessionIds), descriptionMarkdown ?? null, now, date);
+    `,
+      )
+      .run(JSON.stringify(workSessionIds), descriptionMarkdown ?? null, now, date);
   } else {
-    database.prepare(`
+    database
+      .prepare(
+        `
       INSERT INTO work_day_summaries
         (id, date, work_session_ids, description_markdown, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(randomUUID(), date, JSON.stringify(workSessionIds), descriptionMarkdown ?? null, now, now);
+    `,
+      )
+      .run(
+        randomUUID(),
+        date,
+        JSON.stringify(workSessionIds),
+        descriptionMarkdown ?? null,
+        now,
+        now,
+      );
   }
 
   const savedRow = database.prepare('SELECT * FROM work_day_summaries WHERE date = ?').get(date);
@@ -524,10 +718,14 @@ app.delete('/api/work-day-summaries/:date', (req, res) => {
   const { date } = req.params;
 
   if (isDateArchived(date)) {
-    return res.status(409).json({ error: 'Cannot delete a work day summary from an archived month' });
+    return res
+      .status(409)
+      .json({ error: 'Cannot delete a work day summary from an archived month' });
   }
 
-  const existingRow = database.prepare('SELECT id FROM work_day_summaries WHERE date = ?').get(date);
+  const existingRow = database
+    .prepare('SELECT id FROM work_day_summaries WHERE date = ?')
+    .get(date);
   if (!existingRow) {
     return res.status(404).json({ error: 'Work day summary not found' });
   }
@@ -537,7 +735,9 @@ app.delete('/api/work-day-summaries/:date', (req, res) => {
 });
 
 app.get('/api/weekly-summaries', (_req, res) => {
-  const rows = database.prepare('SELECT * FROM weekly_summaries ORDER BY week_start_date DESC').all();
+  const rows = database
+    .prepare('SELECT * FROM weekly_summaries ORDER BY week_start_date DESC')
+    .all();
   res.json(rows.map(mapRowToWeeklySummary));
 });
 
@@ -552,7 +752,9 @@ app.post('/api/archived-months', (req, res) => {
     return res.status(400).json({ error: 'Invalid month key' });
   }
 
-  const existingRow = database.prepare('SELECT id FROM archived_months WHERE month_key = ?').get(monthKey);
+  const existingRow = database
+    .prepare('SELECT id FROM archived_months WHERE month_key = ?')
+    .get(monthKey);
   const savedRow = archiveMonth(monthKey);
   res.status(existingRow ? 200 : 201).json(mapRowToArchivedMonth(savedRow));
 });
@@ -575,12 +777,8 @@ app.get('/api/ui-state', (_req, res) => res.json(readUiState()));
 
 app.put('/api/ui-state', (req, res) => {
   const currentState = readUiState();
-  const {
-    dailySummaryExpanded,
-    monthArchiveExpanded,
-    collapsedWeekStartDates,
-    showMoneySummary,
-  } = req.body ?? {};
+  const { dailySummaryExpanded, monthArchiveExpanded, collapsedWeekStartDates, showMoneySummary } =
+    req.body ?? {};
 
   const nextState = {
     dailySummaryExpanded:
@@ -595,9 +793,7 @@ app.put('/api/ui-state', (req, res) => {
       ? collapsedWeekStartDates.filter((value) => typeof value === 'string')
       : currentState.collapsedWeekStartDates,
     showMoneySummary:
-      typeof showMoneySummary === 'boolean'
-        ? showMoneySummary
-        : currentState.showMoneySummary,
+      typeof showMoneySummary === 'boolean' ? showMoneySummary : currentState.showMoneySummary,
   };
 
   saveUiState(nextState);
@@ -630,4 +826,7 @@ module.exports = {
   selectArchivedMonths,
   archiveMonth,
   unarchiveMonth,
+  createWorkSession,
+  updateWorkSession,
+  updateSessionLunch,
 };

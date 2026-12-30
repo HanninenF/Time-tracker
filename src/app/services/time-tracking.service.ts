@@ -137,6 +137,13 @@ export class TimeTrackingService {
     });
   }
 
+  updateSessionLunch(sessionId: string, lunchMinutes: number, onComplete: () => void): void {
+    this.httpClient.patch<WorkSession>(`/api/sessions/${sessionId}/lunch`, { lunchMinutes }).subscribe({
+      next: () => onComplete(),
+      error: () => onComplete(),
+    });
+  }
+
   deleteWorkSession(sessionId: string, onComplete: () => void): void {
     this.httpClient.delete(`/api/sessions/${sessionId}`).subscribe({
       next: () => onComplete(),

@@ -169,14 +169,77 @@
                     </button>
                   </td>
                 </tr>
+              } @else if (lunchEditingSessionId() === workSession.id) {
+                <tr class="editing-row">
+                  <td>{{ workSession.date }}</td>
+                  <td class="time-cell">{{ workSession.startTime ?? '-' }}</td>
+                  <td class="time-cell">{{ workSession.stopTime ?? '-' }}</td>
+                  <td>
+                    <mat-form-field appearance="outline" class="inline-lunch-field">
+                      <mat-label>Lunch (min)</mat-label>
+                      <input
+                        matInput
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder="e.g. 30"
+                        [ngModel]="editLunchMinutes()"
+                        (ngModelChange)="onLunchInputChanged($event)"
+                        (keydown.enter)="onLunchSaveClicked(workSession.id)"
+                        (keydown.escape)="onLunchCancelClicked()"
+                        name="editLunchMinutes"
+                      />
+                    </mat-form-field>
+                  </td>
+                  <td class="actions-cell">
+                    <button
+                      mat-icon-button
+                      color="primary"
+                      aria-label="Save lunch"
+                      matTooltip="Save"
+                      (click)="onLunchSaveClicked(workSession.id)"
+                    >
+                      <mat-icon>check</mat-icon>
+                    </button>
+                    <button
+                      mat-icon-button
+                      aria-label="Cancel lunch"
+                      matTooltip="Cancel"
+                      (click)="onLunchCancelClicked()"
+                    >
+                      <mat-icon>close</mat-icon>
+                    </button>
+                  </td>
+                </tr>
               } @else {
                 @let workedTimeDisplay = formatTotalMinutes(workSession.totalMinutes);
                 <tr>
                   <td>{{ workSession.date }}</td>
                   <td class="time-cell">{{ workSession.startTime ?? '-' }}</td>
                   <td class="time-cell">{{ workSession.stopTime ?? '-' }}</td>
-                  <td>{{ workedTimeDisplay }}</td>
+                  <td>
+                    <div class="worked-cell-content">
+                      <span>{{ workedTimeDisplay }}</span>
+                      @if (workSession.lunchMinutes > 0) {
+                        <span
+                          class="lunch-badge"
+                          [matTooltip]="workSession.lunchMinutes + ' min lunch deducted'"
+                        >
+                          -{{ workSession.lunchMinutes }}m lunch
+                        </span>
+                      }
+                    </div>
+                  </td>
                   <td class="actions-cell">
+                    <button
+                      mat-icon-button
+                      [class.lunch-button-active]="workSession.lunchMinutes > 0"
+                      [attr.aria-label]="getLunchTooltip(workSession)"
+                      [matTooltip]="getLunchTooltip(workSession)"
+                      (click)="onLunchClicked(workSession)"
+                    >
+                      <mat-icon>restaurant</mat-icon>
+                    </button>
                     <button
                       mat-icon-button
                       aria-label="Edit session"

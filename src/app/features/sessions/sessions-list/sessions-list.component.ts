@@ -6,7 +6,7 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { WorkSession } from '../../../models/work-session.model';
+import { LunchUpdateEvent, WorkSession } from '../../../models/work-session.model';
 import { SortChangeEvent, SortDirection, SortField } from '../../../models/session-query.model';
 import { WeeklySummary } from '../../../models/weekly-summary.model';
 import { TimeTrackingService } from '../../../services/time-tracking.service';
@@ -48,6 +48,7 @@ export class SessionsListComponent {
 
   readonly sortChanged = output<SortChangeEvent>();
   readonly editSaved = output<WorkSession>();
+  readonly lunchSaved = output<LunchUpdateEvent>();
   readonly deleteRequested = output<string>();
 
   protected readonly SortField = SortField;
@@ -56,6 +57,8 @@ export class SessionsListComponent {
   protected readonly editDate = signal('');
   protected readonly editHours = signal(0);
   protected readonly editMinutes = signal(0);
+  protected readonly lunchEditingSessionId = signal<string | null>(null);
+  protected readonly editLunchMinutes = signal<number | null>(null);
   protected readonly selectedWeeklySummaryIds = signal<Set<string>>(new Set());
   protected readonly collapsedWeekStartDates = computed(
     () => new Set(this.timeTrackingService.uiState().collapsedWeekStartDates)
@@ -120,16 +123,15 @@ export class SessionsListComponent {
     const currentDirection = this.activeSortDirection();
 
     const newDirection =
-      currentField === sortField && currentDirection === SortDirection.Ascending
-        ? SortDirection.Descending
-        : currentField === sortField
-          ? SortDirection.Ascending
-          : SortDirection.Descending;
+      currentField === sortField && currentDirection === SortDirection.Descending
+        ? SortDirection.Ascending
+        : SortDirection.Descending;
 
     this.sortChanged.emit({ sortField, direction: newDirection });
   }
 
   protected onEditClicked(workSession: WorkSession): void {
+    this.lunchEditingSessionId.set(null);
     this.editingSessionId.set(workSession.id);
     this.editDate.set(workSession.date);
     this.editHours.set(workSession.totalMinutes !== null ? Math.floor(workSession.totalMinutes / 60) : 0);
@@ -148,6 +150,38 @@ export class SessionsListComponent {
 
   protected onEditCancelClicked(): void {
     this.editingSessionId.set(null);
+  }
+
+  protected onLunchClicked(workSession: WorkSession): void {
+    this.editingSessionId.set(null);
+    this.lunchEditingSessionId.set(workSession.id);
+    this.editLunchMinutes.set(workSession.lunchMinutes > 0 ? workSession.lunchMinutes : null);
+  }
+
+  protected onLunchInputChanged(value: string | number | null): void {
+    if (value === '' || value === null || value === undefined) {
+      this.editLunchMinutes.set(null);
+      return;
+    }
+
+    const parsedValue = Number(value);
+    this.editLunchMinutes.set(Number.isFinite(parsedValue) ? parsedValue : null);
+  }
+
+  protected onLunchSaveClicked(sessionId: string): void {
+    const rawMinutes = this.editLunchMinutes();
+    const lunchMinutes =
+      rawMinutes === null || Number.isNaN(rawMinutes) ? 0 : Math.max(0, Math.round(rawMinutes));
+    this.lunchSaved.emit({ sessionId, lunchMinutes });
+    this.lunchEditingSessionId.set(null);
+  }
+
+  protected onLunchCancelClicked(): void {
+    this.lunchEditingSessionId.set(null);
+  }
+
+  protected getLunchTooltip(workSession: WorkSession): string {
+    return workSession.lunchMinutes > 0 ? `Edit lunch (${workSession.lunchMinutes} min)` : 'Add lunch';
   }
 
   protected onDeleteClicked(sessionId: string): void {

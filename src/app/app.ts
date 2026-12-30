@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
-import { WorkSession } from './models/work-session.model'; // needed for onEditSaved and onManualSessionSaved
+import { LunchUpdateEvent, WorkSession } from './models/work-session.model';
 import {
   SessionFilter,
   SessionQueryParams,
@@ -79,6 +79,14 @@ export class App implements OnInit {
   protected onEditSaved(updatedSession: WorkSession): void {
     this.timeTrackingService.updateWorkSession(updatedSession.id, updatedSession, () =>
       this.reloadSessionsAndNotifyWorkSessionChange()
+    );
+  }
+
+  protected onLunchSaved(lunchUpdate: LunchUpdateEvent): void {
+    this.timeTrackingService.updateSessionLunch(
+      lunchUpdate.sessionId,
+      lunchUpdate.lunchMinutes,
+      () => this.reloadSessionsAndNotifyWorkSessionChange()
     );
   }
 
